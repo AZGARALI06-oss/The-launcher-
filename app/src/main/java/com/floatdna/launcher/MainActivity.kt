@@ -14,31 +14,38 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.MotionEvent
 import android.view.View
+import android.view.Window
 import android.os.SystemClock
-import kotlin.math.sin
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.random.Random
 
-private data class AppItem(
-    val name: String,
+private data class FloatingApp(
+    val label: String,
     val icon: Drawable,
-    val intent: Intent,
+    val launchIntent: Intent,
     var x: Float = 0f,
-    var y: Float = 0f
+    var y: Float = 0f,
+    var depth: Float = 1f,
+    var initialized: Boolean = false
 )
 
 class MainActivity : Activity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
-    private var tiltX = 0f
-    private var tiltY = 0f
-    private lateinit var launcherView: FloatingView
+    private var sensorX = 0f
+    private var sensorY = 0f
+    private lateinit var homeView: FloatDNAView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.statusBarColor = android.graphics.Color.BLACK
+        window.navigationBarColor = android.graphics.Color.BLACK
+
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
-        launcherView = FloatingView()
-        setContentView(launcherView)
+        homeView = FloatDNAView()
+        setContentView(homeView)
     }
 
     override fun onResume() {
@@ -53,112 +60,190 @@ class MainActivity : Activity(), SensorEventListener {
         sensorManager.unregisterListener(this)
     }
 
-    override fun onSensorChanged(event: SensorEvent) {
+    override fun onSensorChanged(event: android.hardware.SensorEvent) {
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            tiltX = -event.values[0] / 5f
-            tiltY = event.values[1] / 5f
-            launcherView.invalidate()
+            sensorX = (-event.values[0] / 5f).coerceIn(-3f, 3f)
+            sensorY = (event.values[1] / 5f).coerceIn(-3f, 3f)
+            homeView.setTilt(sensorX, sensorY)
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    inner class FloatingView : View(this@MainActivity) {
+    inner class FloatDNAView : View(this@MainActivity) {
+
+        private val apps = mutableListOf<FloatingApp>()
+        private val dockApps = mutableListOf<FloatingApp>()
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val apps = mutableListOf<AppItem>()
-        private val iconSize = 120f
+        private val iconSize = 76f
+        private val dockIconSize = 54f
 
-        private var selected: AppItem? = null
+        private var tiltTargetX = 0f
+        private var tiltTargetY = 0f
+        private var smoothX = 0f
+        private var smoothY = 0f
+
+        private var activeApp: FloatingApp? = null
         private var downX = 0f
         private var downY = 0f
         private var lastX = 0f
         private var lastY = 0f
-        private var dragging = false
+        private var moved = false
 
         init {
-            paint.textSize = 34f
             paint.textAlign = Paint.Align.CENTER
-            paint.color = android.graphics.Color.WHITE
 
             val query = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
             }
 
             val resolved = packageManager.queryIntentActivities(query, 0)
+                .filter { it.activityInfo.packageName != packageName }
                 .sortedBy { it.loadLabel(packageManager).toString() }
 
-            resolved.forEachIndexed { index, info ->
+            resolved.forEach { info ->
                 val launchIntent = packageManager.getLaunchIntentForPackage(
                     info.activityInfo.packageName
-                ) ?: return@forEachIndexed
+                ) ?: return@forEach
 
                 apps.add(
-                    AppItem(
+                    FloatingApp(
                         info.loadLabel(packageManager).toString(),
                         info.loadIcon(packageManager),
                         launchIntent
                     )
                 )
             }
+
+            dockApps.addAll(apps.take(5))
+            apps.removeAll(dockApps.toSet())
+        }
+
+        fun setTilt(x: Float, y: Float) {
+            tiltTargetX = x
+            tiltTargetY = y
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            canvas.drawColor(android.graphics.Color.rgb(15, 15, 30))
+
+            canvas.drawColor(android.graphics.Color.rgb(12, 14, 23))
+
+            smoothX += (tiltTargetX - smoothX) * 0.08f
+            smoothY += (tiltTargetY - smoothY) * 0.08f
 
             val t = SystemClock.uptimeMillis() / 1000f
 
+            paint.color = android.graphics.Color.WHITE
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 64f
+            canvas.drawText("FloatDNA", width / 2f, 110f, paint)
+
+            paint.textSize = 24f
+            paint.alpha = 170
+            canvas.drawText("Floating Universe", width / 2f, 148f, paint)
+            paint.alpha = 255
+
             apps.forEachIndexed { index, app ->
 
-                if (app.x == 0f && app.y == 0f) {
-                    app.x = width / 2f + ((index % 3) - 1) * 220f
-                    app.y = height / 2f + ((index / 3) - 1) * 240f
+                if (!app.initialized) {
+                    val random = Random(index + 100)
+                    app.x = random.nextFloat() * (width - 120f) + 60f
+                    app.y = random.nextFloat() * (height * 0.60f) + 200f
+                    app.depth = 0.5f + random.nextFloat() * 1.4f
+                    app.initialized = true
                 }
 
-                val floatY = sin(t + index) * 14f
-                val x = app.x + tiltX * (index + 1) * 3f
-                val y = app.y + tiltY * (index + 1) * 3f + floatY
+                val driftX = sin(t * 0.55f + index) * 5f
+                val driftY = sin(t * 0.8f + index * 1.7f) * 10f
 
-                val rect = RectF(
-                    x - iconSize / 2,
-                    y - iconSize / 2,
-                    x + iconSize / 2,
-                    y + iconSize / 2
-                )
+                val x = app.x + smoothX * app.depth * 24f + driftX
+                val y = app.y + smoothY * app.depth * 24f + driftY
 
-                app.icon.setBounds(
-                    rect.left.toInt(),
-                    rect.top.toInt(),
-                    rect.right.toInt(),
-                    rect.bottom.toInt()
-                )
-                app.icon.draw(canvas)
-
-                paint.color = android.graphics.Color.WHITE
-                paint.textSize = 30f
-
-                canvas.drawText(
-                    app.name.take(14),
-                    x,
-                    y + iconSize / 2 + 40f,
-                    paint
-                )
+                drawIcon(canvas, app, x, y, iconSize * app.depth.coerceIn(0.75f, 1.2f))
             }
 
-            postInvalidateDelayed(16)
+            drawDock(canvas)
+            drawSearch(canvas)
+
+            postInvalidateOnAnimation()
+        }
+
+        private fun drawIcon(
+            canvas: Canvas,
+            app: FloatingApp,
+            x: Float,
+            y: Float,
+            size: Float
+        ) {
+            val bounds = RectF(
+                x - size / 2,
+                y - size / 2,
+                x + size / 2,
+                y + size / 2
+            )
+
+            app.icon.setBounds(
+                bounds.left.toInt(),
+                bounds.top.toInt(),
+                bounds.right.toInt(),
+                bounds.bottom.toInt()
+            )
+            app.icon.draw(canvas)
+
+            paint.color = android.graphics.Color.WHITE
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 22f
+            paint.alpha = 230
+
+            canvas.drawText(app.label.take(16), x, y + size / 2 + 26f, paint)
+            paint.alpha = 255
+        }
+
+        private fun drawDock(canvas: Canvas) {
+            val count = dockApps.size
+            if (count == 0) return
+
+            val spacing = width.toFloat() / (count + 1)
+            val y = height - 155f
+
+            dockApps.forEachIndexed { index, app ->
+                val x = spacing * (index + 1)
+                drawIcon(canvas, app, x, y, dockIconSize)
+            }
+        }
+
+        private fun drawSearch(canvas: Canvas) {
+            val rect = RectF(
+                28f,
+                height - 95f,
+                width - 28f,
+                height - 35f
+            )
+
+            paint.color = android.graphics.Color.argb(65, 255, 255, 255)
+            canvas.drawRoundRect(rect, 32f, 32f, paint)
+
+            paint.color = android.graphics.Color.WHITE
+            paint.textAlign = Paint.Align.LEFT
+            paint.textSize = 26f
+            paint.alpha = 210
+            canvas.drawText("⌕   Search apps", 55f, height - 57f, paint)
+            paint.alpha = 255
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.action) {
+
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x
                     downY = event.y
                     lastX = event.x
                     lastY = event.y
-                    dragging = false
+                    moved = false
 
-                    selected = apps.asReversed().find { app ->
+                    activeApp = (apps + dockApps).asReversed().find { app ->
                         val dx = event.x - app.x
                         val dy = event.y - app.y
                         dx * dx + dy * dy < iconSize * iconSize
@@ -167,14 +252,14 @@ class MainActivity : Activity(), SensorEventListener {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    selected?.let {
-                        if (abs(event.x - downX) > 12 ||
-                            abs(event.y - downY) > 12
-                        ) dragging = true
+                    activeApp?.let { app ->
+                        if (abs(event.x - downX) > 12f ||
+                            abs(event.y - downY) > 12f
+                        ) moved = true
 
-                        if (dragging) {
-                            it.x += event.x - lastX
-                            it.y += event.y - lastY
+                        if (moved) {
+                            app.x += event.x - lastX
+                            app.y += event.y - lastY
                         }
 
                         lastX = event.x
@@ -185,10 +270,10 @@ class MainActivity : Activity(), SensorEventListener {
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    selected?.let {
-                        if (!dragging) startActivity(it.intent)
+                    activeApp?.let { app ->
+                        if (!moved) startActivity(app.launchIntent)
                     }
-                    selected = null
+                    activeApp = null
                     return true
                 }
             }
